@@ -45,6 +45,12 @@ type botsState struct {
 	goalCollapsed     map[string]bool
 	roomMemberAddOpen string
 
+	// thinkOpen is the speaking capsule's reasoning disclosure
+	// (bots_chat.go: botThinkDisclosure), keyed "threadId|botId": whether a
+	// thinking member's live reasoning is unfolded under it. Room members
+	// think at once, so each one opens on its own.
+	thinkOpen map[string]bool
+
 	// imLists and imW are the bot rooms' and bot DMs' IM stream
 	// (bots_im.go): each thread's list, and its width as last laid out.
 	imLists map[string]*ui.ListState
@@ -67,6 +73,9 @@ func (a *App) botsEnsureMaps() {
 	}
 	if a.bots.goalCollapsed == nil {
 		a.bots.goalCollapsed = map[string]bool{}
+	}
+	if a.bots.thinkOpen == nil {
+		a.bots.thinkOpen = map[string]bool{}
 	}
 	if a.bots.imLists == nil {
 		a.bots.imLists = map[string]*ui.ListState{}

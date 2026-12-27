@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/yetone/alma/desktop-native/internal/api"
 	"github.com/yetone/alma/desktop-native/internal/i18n"
 	"github.com/yetone/alma/desktop-native/internal/theme"
@@ -71,21 +72,138 @@ func (a *App) botTypingBanner(c *ui.Context, p *theme.Palette, ts *threadState) 
 	if len(who) == 0 {
 		return
 	}
+	// What each thinking member has reasoned so far: unfolding the capsule
+	// shows it (GitHub #360). It is live, so it streams in while they think.
+	parts := a.botThinkingParts(ts, who)
+	a.botsEnsureMaps()
+	openAny := false
+	for i := range who {
+		if a.bots.thinkOpen[botThinkKey(ts.id, peerBotID(who[i]))] && parts[i] != "" {
+			openAny = true
+			break
+		}
+	}
 	// AlignSelf(Start): the pill hugs its words instead of spanning the
 	// composer column, the way the phone's capsule does.
 	fill := p.Muted.Alpha(.45)
-	row := ui.Row(c.Key("bot-typing-"+ts.id)).AlignSelf(ui.Start).Margin(0, 0, 6.5, 0).Padding(4, 9.75).Gap(6.5).AlignItems(ui.Center).
-		Radius(radiusMd).Background(fill).Border(1, p.Border.Alpha(.5))
-	row.Children(func() {
-		botCapsuleAvatars(c, p, who, fill.Over(p.Background))
-		label := botThinkingLine(who)
-		if step := a.botTypingStep(ts); step != "" && len(who) == 1 {
-			label = who[0].Name + " · " + step
+	col := ui.Column(c.Key("bot-typing-"+ts.id)).AlignSelf(ui.Start).Shrink(0)
+	col.Children(func() {
+		row := ui.Row(c.Key("pill")).Padding(4, 9.75).Gap(6.5).AlignItems(ui.Center).
+			Radius(radiusMd).Background(fill).Border(1, p.Border.Alpha(.5))
+		// A reasoner with reasoning to show makes the whose capsule a
+		// disclosure: a click folds its thinking down or open. With nothing
+		// reasoned yet it stays a plain status pill (no chevron, no click).
+		hasThink := false
+		for i := range who {
+			if parts[i] != "" {
+				hasThink = true
+				break
+			}
 		}
-		ui.Text(c, label).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).
-			MaxLines(1).Ellipsis("…").MaxWidth(420).Shrink(1).MinWidth(0).Unselectable()
-		botSpeakingClock(c, p, ts.id)
-		p3ClockSpinner(c)
+		if hasThink {
+			row.Cursor(ui.CursorPointer)
+		}
+		if row.Clicked() {
+			for i := range who {
+				if parts[i] == "" {
+					continue
+				}
+				k := botThinkKey(ts.id, peerBotID(who[i]))
+				a.bots.thinkOpen[k] = !a.bots.thinkOpen[k]
+			}
+		}
+		row.Children(func() {
+			botCapsuleAvatars(c, p, who, fill.Over(p.Background))
+			label := botThinkingLine(who)
+			if step := a.botTypingStep(ts); step != "" && len(who) == 1 {
+				label = who[0].Name + " · " + step
+			}
+			ui.Text(c, label).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).
+				MaxLines(1).Ellipsis("…").MaxWidth(420).Shrink(1).MinWidth(0).Unselectable()
+			botSpeakingClock(c, p, ts.id)
+			if hasThink {
+				ch := ui.Box(c).Size(13, 13).Shrink(0)
+				mcChevron(c, ch, openAny)
+				ch.Children(func() { ui.Icon(c, luChevronDown).Size(13, 13).TextColor(p.MutedForeground) })
+			}
+			p3ClockSpinner(c)
+		})
+		if openAny {
+			body := ui.Column(c.Key("think")).Margin(0, 0, 6.5, 0).Gap(6.5)
+			body.Children(func() {
+				for i := range who {
+					ba, text := who[i], parts[i]
+					if text == "" || !a.bots.thinkOpen[botThinkKey(ts.id, peerBotID(ba))] {
+						continue
+					}
+					a.botThinkDisclosure(c, p, ts.id, ba, len(who) > 1, text)
+				}
+			})
+		}
+	})
+}
+
+// botThinkKey is a thinking member's disclosure id: the thread and the bot,
+// so a room's several reasoners open and close apart.
+func botThinkKey(threadID, botID string) string { return threadID + "|" + botID }
+
+// botThinkingParts is, per capsule member, the reasoning it is thinking now:
+// the text of the reasoning parts on its newest assistant message of the
+// current turn (after the last user message, so a finished earlier turn's
+// thinking never shows), "" when it has none yet.
+func (a *App) botThinkingParts(ts *threadState, who []api.BotAuthorMeta) []string {
+	out := make([]string, len(who))
+	if ts == nil || ts.data == nil {
+		return out
+	}
+	msgs := ts.data.Messages
+	lastUser := -1
+	for k := len(msgs) - 1; k >= 0; k-- {
+		if msgs[k].Role() == "user" {
+			lastUser = k
+			break
+		}
+	}
+	for i := range who {
+		id := peerBotID(who[i])
+		for k := len(msgs) - 1; k > lastUser; k-- {
+			m := &msgs[k]
+			if m.Role() != "assistant" {
+				continue
+			}
+			var ba api.BotAuthorMeta
+			if !m.Metadata.Get("botAuthor", &ba) || peerBotID(ba) != id {
+				continue
+			}
+			var b strings.Builder
+			for j := range m.Message.Parts {
+				if m.Message.Parts[j].Type == "reasoning" {
+					b.WriteString(m.Message.Parts[j].Text)
+				}
+			}
+			out[i] = strings.TrimSpace(b.String())
+			break
+		}
+	}
+	return out
+}
+
+// botThinkDisclosure is one thinking member's unfolded reasoning: the
+// reasoning as markdown, at the thinking theme the chat list uses, in a small
+// inset card under the capsule so it reads apart from the composer.
+func (a *App) botThinkDisclosure(c *ui.Context, p *theme.Palette, threadID string, ba api.BotAuthorMeta, showName bool, text string) {
+	ui.Column(c).Gap(2.5).Padding(4, 9.75).PaddingStart(9.75).BorderWidth(0, 0, 0, 2).
+		BorderColor(p.Border).Children(func() {
+		if showName {
+			ui.Text(c, ba.Name).FontSize(textXs).LineHeight(lhXs).FontWeight(600).
+				TextColor(p.MutedForeground).Unselectable()
+		}
+		shown, cut := msgCapText(text) // msg_huge.go
+		md := a.msgMarkdown(p)
+		markdown.View(c, shown, &md.think)
+		if cut {
+			a.msgHugeNote(c, p, p.MutedForeground, "bot-think:"+threadID+":"+peerBotID(ba), shown, text)
+		}
 	})
 }
 
@@ -490,7 +608,7 @@ func (a *App) sbBotsUnderCard() bool {
 func (a *App) sbBotsListed() []api.BotProfile {
 	card := a.sbBotsUnderCard()
 	out := make([]api.BotProfile, 0, len(a.bots.bots))
-	for _, b := range botsInOrder(a.bots.bots, a.bots.order.local) {
+	for _, b := range a.bots.bots {
 		if b.Enabled && !(b.IsDefault && card) {
 			out = append(out, b)
 		}
@@ -530,7 +648,6 @@ func (a *App) sbBotsGroups(c *ui.Context, p *theme.Palette) {
 			for _, bot := range bots {
 				active := bot.DmThreadID != nil && *bot.DmThreadID != "" && a.current == *bot.DmThreadID
 				row := a.sbBotsRow(c, p, "sb-bot-"+bot.ID, bot.Name, active)
-				a.sbBotRowDrag(row, &bot, bots)
 				if row.Clicked() {
 					a.openBotDM(bot.ID)
 				}
@@ -548,7 +665,6 @@ func (a *App) sbBotsGroups(c *ui.Context, p *theme.Palette) {
 					if view, _ := a.botDMViewLabel(); m.Item(view).Chosen() { // bots_dm_view.go
 						a.botDMSetChatView(!a.botDMChatView())
 					}
-					a.botsOrderMenu(m)
 					if !bot.IsDefault {
 						m.Separator()
 						if m.Item(T("settings.bots.deleteBotMenu", "Delete Bot…")).Chosen() {
@@ -765,7 +881,7 @@ func botRoomRoleSuffix(mode, role string) string {
 }
 
 // msgFoldsWhileLive: the message's live thinking stays folded until opened
-// by hand. Settings → Chat "Fold thinking" asks it of every turn;
+// by hand. Settings → Chat "Auto-collapse reasoning" asks it of every turn;
 // a bot's message in a room always does, since a relay where each bot thinks
 // in turn laid every bot's thinking out one after another (yetone, room
 // "all").
