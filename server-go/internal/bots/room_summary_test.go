@@ -120,9 +120,10 @@ func TestRoomSummaryReleasesTheLockOnFailure(t *testing.T) {
 	}
 }
 
-// A bot from another room cannot be borrowed: naming it falls back to a real
-// member instead of posting into this room under a stranger's name.
-func TestRoomSummaryIgnoresABotFromAnotherRoom(t *testing.T) {
+// A bot from another room cannot be borrowed: naming it is refused outright,
+// not quietly redirected to someone else, so it can never post here in a
+// stranger's name and the caller is told what went wrong.
+func TestRoomSummaryRefusesABotFromAnotherRoom(t *testing.T) {
 	g := newGroupFixture(t)
 	outsider, err := g.orch.Registry.CreateBotFromTemplate(g.ctx, "researcher", CreateBotInput{})
 	if err != nil {
@@ -135,38 +136,64 @@ func TestRoomSummaryIgnoresABotFromAnotherRoom(t *testing.T) {
 	g.host.smallFn = func(_, _ string) string { return "结论" }
 	g.host.mu.Unlock()
 
-	res, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, outsider.ID)
-	if err != nil {
-		t.Fatalf("SummarizeRoom: %v", err)
+	_, err = g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, outsider.ID)
+	var se *SummaryError
+	if !errors.As(err, &se) || se.Code != SummaryBotNotInRoom {
+		t.Fatalf("err = %v, want bot_not_in_room", err)
 	}
-	if res.BotID == outsider.ID {
-		t.Fatalf("posted as %s, want a member of this room", outsider.Name)
+	if se.Message == "" {
+		t.Fatalf("message = %q, want one sentence a person can read", se.Message)
 	}
-	if !res.Defaulted {
-		t.Fatalf("defaulted = false, want true when the named bot is not a member")
+	if g.host.smallCalls != 0 {
+		t.Fatalf("model called %d times, want 0 for a refused close", g.host.smallCalls)
 	}
-	if roomMember(g.room, outsider.ID) != nil {
-		t.Fatalf("fixture broken: %s is a member", outsider.Name)
+	for _, p := range g.host.posted {
+		if p.source == "room-summary" {
+			t.Fatalf("posted a summary anyway: %+v", p)
+		}
+	}
+	if enabledMember(g.room, outsider.ID) {
+		t.Fatalf("fixture broken: %s counts as an enabled member", outsider.Name)
 	}
 }
 
-// When the owner's last word has slid out of the window, the whole window is
-// not "this round": refuse instead of summarizing old chatter.
-func TestRoomSummaryRefusesALostRoundStart(t *testing.T) {
+// When the owner's last word has slid out of the window, the close still runs
+// on the whole window but says so: the caller learns this round may include
+// earlier chatter instead of the server pretending it delimited exactly.
+func TestRoomSummaryMarksALostRoundStart(t *testing.T) {
 	g := newGroupFixture(t)
 	g.host.say("b1", g.des.ID, g.des.Slug, "很久以前的一句")
 	g.host.say("b2", g.dev.ID, g.dev.Slug, "也是很久以前的一句")
+	var seenPrompt string
+	g.host.mu.Lock()
+	g.host.smallFn = func(prompt, _ string) string { seenPrompt = prompt; return "结论" }
+	g.host.mu.Unlock()
 
-	_, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, "")
-	var se *SummaryError
-	if !errors.As(err, &se) || se.Code != SummaryFailed {
-		t.Fatalf("err = %v, want summary_failed", err)
+	res, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, "")
+	if err != nil {
+		t.Fatalf("SummarizeRoom: %v", err)
 	}
-	if !strings.Contains(se.Message, "滚出") {
-		t.Fatalf("message = %q, want it to say the round start is out of view", se.Message)
+	if !res.RoundStartFallback {
+		t.Fatalf("roundStartFallback = false, want true when the human's line is gone")
 	}
-	if g.host.smallCalls != 0 {
-		t.Fatalf("model called %d times, want 0 when the round has no known start", g.host.smallCalls)
+	if !strings.Contains(seenPrompt, "很久以前的一句") {
+		t.Fatalf("prompt = %q, want the whole window when the round start is unknown", seenPrompt)
+	}
+
+	// A delimited round never wears the flag.
+	g2 := newGroupFixture(t)
+	g2.host.human("收口")
+	g2.host.say("b1", g2.des.ID, g2.des.Slug, "甲")
+	g2.host.say("b2", g2.dev.ID, g2.dev.Slug, "乙")
+	g2.host.mu.Lock()
+	g2.host.smallFn = func(_, _ string) string { return "结论" }
+	g2.host.mu.Unlock()
+	res2, err := g2.orch.SummarizeRoom(g2.ctx, g2.room.ThreadID, "")
+	if err != nil {
+		t.Fatalf("SummarizeRoom: %v", err)
+	}
+	if res2.RoundStartFallback {
+		t.Fatalf("roundStartFallback = true on a delimited round")
 	}
 }
 
@@ -211,5 +238,26 @@ func TestRoomSummaryRouteShape(t *testing.T) {
 	}
 	if fail["error"] != SummaryTooFewSpeakers || fail["message"] == "" {
 		t.Fatalf("failure body = %s, want code + message", thin.Body.String())
+	}
+
+	g3 := newGroupFixture(t)
+	doReq3 := roomRouteCaller(t, g3.orch)
+	outsider, err := g3.orch.Registry.CreateBotFromTemplate(g3.ctx, "researcher", CreateBotInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g3.host.human("收口")
+	g3.host.say("b1", g3.des.ID, g3.des.Slug, "甲")
+	g3.host.say("b2", g3.dev.ID, g3.dev.Slug, "乙")
+	foreign := doReq3("POST", "/api/rooms/"+g3.room.ThreadID+"/summarize", map[string]any{"botId": outsider.ID}, nil)
+	if foreign.Code != 400 {
+		t.Fatalf("status = %d body = %s, want 400", foreign.Code, foreign.Body.String())
+	}
+	var denied map[string]any
+	if err := json.Unmarshal(foreign.Body.Bytes(), &denied); err != nil {
+		t.Fatalf("refusal body: %v", err)
+	}
+	if denied["error"] != SummaryBotNotInRoom {
+		t.Fatalf("refusal body = %s, want bot_not_in_room", foreign.Body.String())
 	}
 }

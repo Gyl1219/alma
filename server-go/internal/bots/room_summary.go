@@ -29,6 +29,8 @@ const (
 	SummaryFailed = "summary_failed"
 	// SummaryTimeout: the model call ran out of time.
 	SummaryTimeout = "summary_timeout"
+	// SummaryBotNotInRoom: the asked-for bot is not an enabled member here.
+	SummaryBotNotInRoom = "bot_not_in_room"
 )
 
 // SummaryKind marks the message that closes a round. The desktop reads it at
@@ -53,8 +55,12 @@ type SummarizeResult struct {
 	// says it was picked for the room rather than asked for by the caller.
 	EffectiveSummarizerID string `json:"effectiveSummarizerId"`
 	Defaulted             bool   `json:"defaulted"`
-	Kind                  string `json:"kind"`
-	Text                  string `json:"text"`
+	// RoundStartFallback says the human's last word was not in the window any
+	// more, so the whole window was treated as the round. Absent (false) means
+	// the round was delimited exactly.
+	RoundStartFallback bool   `json:"roundStartFallback,omitempty"`
+	Kind               string `json:"kind"`
+	Text               string `json:"text"`
 }
 
 // summaryInFlight is one flag per room thread. Read-only of the room's state:
@@ -93,10 +99,7 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 		return nil, err
 	}
 
-	transcript, speakers, roundKnown := roomRoundTranscript(host.RoomLog(ctx, roomThreadID, roomLogWindow))
-	if !roundKnown {
-		return nil, summaryRetryable("主人的最后一句话已经滚出房间记录的范围，先发一条消息再收口")
-	}
+	transcript, speakers, roundFallback := roomRoundTranscript(host.RoomLog(ctx, roomThreadID, roomLogWindow))
 	if len(speakers) < 2 {
 		return nil, &SummaryError{
 			Code:    SummaryTooFewSpeakers,
@@ -133,6 +136,7 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 		MessageID:             msgID,
 		EffectiveSummarizerID: bot.ID,
 		Defaulted:             defaulted,
+		RoundStartFallback:    roundFallback,
 		Kind:                  SummaryKind,
 		Text:                  text,
 	}, nil
@@ -144,18 +148,28 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 // members that can close it, and defaulted says the pick was not the caller's.
 func (o *Orchestrator) summaryBot(ctx context.Context, room *BotRoomSummary, want string) (*BotProfile, bool, error) {
 	if want != "" {
-		// Only this room's own members may close it. An id from another room
-		// would otherwise post into this one under someone else's name, so it
-		// is treated like an id that names nothing usable: fall back.
-		if member := roomMember(room, want); member != nil && member.Enabled {
-			bot, err := o.Registry.GetBot(ctx, want)
-			if err != nil {
-				return nil, false, err
-			}
-			if bot != nil && bot.Enabled {
-				return bot, false, nil
+		// Only this room's own enabled members may close it: an id from another
+		// room would post into this one under someone else's name, and a
+		// disabled one would slip past the rule the default pick honours. The
+		// ask is refused rather than quietly redirected — a caller that named
+		// someone must not get a different bot's message without being told.
+		if !enabledMember(room, want) {
+			return nil, false, &SummaryError{
+				Code:    SummaryBotNotInRoom,
+				Message: "指定的 bot 不是这个房间启用的成员，换一个再收口。",
 			}
 		}
+		bot, err := o.Registry.GetBot(ctx, want)
+		if err != nil {
+			return nil, false, err
+		}
+		if bot == nil || !bot.Enabled {
+			return nil, false, &SummaryError{
+				Code:    SummaryBotNotInRoom,
+				Message: "指定的 bot 不是这个房间启用的成员，换一个再收口。",
+			}
+		}
+		return bot, false, nil
 	}
 	for _, m := range room.Members {
 		if !m.Enabled {
@@ -172,18 +186,18 @@ func (o *Orchestrator) summaryBot(ctx context.Context, room *BotRoomSummary, wan
 	return nil, true, &SummaryError{Code: SummaryNoEnabledMember, Message: "这个房间里没有启用的 bot，先启用一个再收口。"}
 }
 
-// roomMember reports the room's own membership row for a bot id, or nil when
-// that bot is not in this room.
-func roomMember(room *BotRoomSummary, botID string) *BotRoomMemberView {
+// enabledMember is the one predicate both picks use: the default pick skips
+// members that fail it, and an explicitly asked-for bot must pass it.
+func enabledMember(room *BotRoomSummary, botID string) bool {
 	if room == nil || botID == "" {
-		return nil
+		return false
 	}
-	for i := range room.Members {
-		if room.Members[i].BotID == botID {
-			return &room.Members[i]
+	for _, m := range room.Members {
+		if m.BotID == botID {
+			return m.Enabled
 		}
 	}
-	return nil
+	return false
 }
 
 // summarySystemPrompt is the one instruction the closing call gets.
@@ -195,19 +209,16 @@ const summarySystemPrompt = `你是这个房间里负责收口的人。下面是
 - 用成员们这一轮使用的语言写，不超过 200 字。`
 
 // roomRoundTranscript renders the round — every line after the human's last
-// word — and lists which bots spoke in it, in speaking order. ok is false when
-// the human's last word is not in the window at all: the round has no known
-// start then, and treating the whole window as one round would summarize old
-// chatter as if it were this round.
+// word — and lists which bots spoke in it, in speaking order. fallback is true
+// when the human's last word is not in the window at all: there is no known
+// start then, so the whole window is used and the reply says so instead of
+// pretending the round was delimited.
 func roomRoundTranscript(lines []RoomLine) (string, []string, bool) {
 	start, found := 0, false
 	for i, l := range lines {
 		if l.Kind == "human" {
 			start, found = i, true
 		}
-	}
-	if !found {
-		return "", nil, false
 	}
 	var b strings.Builder
 	var speakers []string
@@ -232,5 +243,5 @@ func roomRoundTranscript(lines []RoomLine) (string, []string, bool) {
 			b.WriteString(name + "：" + text + "\n")
 		}
 	}
-	return strings.TrimSpace(b.String()), speakers, true
+	return strings.TrimSpace(b.String()), speakers, !found
 }
