@@ -120,6 +120,56 @@ func TestRoomSummaryReleasesTheLockOnFailure(t *testing.T) {
 	}
 }
 
+// A bot from another room cannot be borrowed: naming it falls back to a real
+// member instead of posting into this room under a stranger's name.
+func TestRoomSummaryIgnoresABotFromAnotherRoom(t *testing.T) {
+	g := newGroupFixture(t)
+	outsider, err := g.orch.Registry.CreateBotFromTemplate(g.ctx, "researcher", CreateBotInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.host.human("收口")
+	g.host.say("b1", g.des.ID, g.des.Slug, "甲")
+	g.host.say("b2", g.dev.ID, g.dev.Slug, "乙")
+	g.host.mu.Lock()
+	g.host.smallFn = func(_, _ string) string { return "结论" }
+	g.host.mu.Unlock()
+
+	res, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, outsider.ID)
+	if err != nil {
+		t.Fatalf("SummarizeRoom: %v", err)
+	}
+	if res.BotID == outsider.ID {
+		t.Fatalf("posted as %s, want a member of this room", outsider.Name)
+	}
+	if !res.Defaulted {
+		t.Fatalf("defaulted = false, want true when the named bot is not a member")
+	}
+	if roomMember(g.room, outsider.ID) != nil {
+		t.Fatalf("fixture broken: %s is a member", outsider.Name)
+	}
+}
+
+// When the owner's last word has slid out of the window, the whole window is
+// not "this round": refuse instead of summarizing old chatter.
+func TestRoomSummaryRefusesALostRoundStart(t *testing.T) {
+	g := newGroupFixture(t)
+	g.host.say("b1", g.des.ID, g.des.Slug, "很久以前的一句")
+	g.host.say("b2", g.dev.ID, g.dev.Slug, "也是很久以前的一句")
+
+	_, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, "")
+	var se *SummaryError
+	if !errors.As(err, &se) || se.Code != SummaryFailed {
+		t.Fatalf("err = %v, want summary_failed", err)
+	}
+	if !strings.Contains(se.Message, "滚出") {
+		t.Fatalf("message = %q, want it to say the round start is out of view", se.Message)
+	}
+	if g.host.smallCalls != 0 {
+		t.Fatalf("model called %d times, want 0 when the round has no known start", g.host.smallCalls)
+	}
+}
+
 // The route answers with the message id and the closed failure shape.
 func TestRoomSummaryRouteShape(t *testing.T) {
 	g := newGroupFixture(t)
