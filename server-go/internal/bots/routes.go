@@ -128,6 +128,10 @@ func (d *RoutesDeps) plainChatCall(r *http.Request, body map[string]any) bool {
 func writeErr(w http.ResponseWriter, r *http.Request, err error) error {
 	var be *Error
 	if errors.As(err, &be) {
+		if be.Code != "" {
+			httpx.JSON(w, r, be.Status, map[string]any{"error": be.Code, "message": be.Msg})
+			return nil
+		}
 		httpx.JSON(w, r, be.Status, map[string]any{"error": be.Msg})
 		return nil
 	}
@@ -883,6 +887,18 @@ func Register(reg *router.Registry, deps RoutesDeps) {
 			return writeErr(w, r, err)
 		}
 		httpx.JSON(w, r, http.StatusOK, room)
+		return nil
+	})
+
+	// Close the round: one member writes a short closing summary of what the
+	// room decided, where it disagreed, and what is left open.
+	reg.Handle("POST", "/api/rooms/:threadId/summarize", Group, true, func(w http.ResponseWriter, r *http.Request, body []byte, _ bool) error {
+		m := parseMap(body)
+		res, err := o.SummarizeRoom(r.Context(), router.Param(r, "threadId"), strField(m, "botId"))
+		if err != nil {
+			return writeErr(w, r, err)
+		}
+		httpx.JSON(w, r, http.StatusOK, res)
 		return nil
 	})
 

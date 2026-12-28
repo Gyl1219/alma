@@ -1125,6 +1125,12 @@ func (h *serverBotHost) PostRoomMessage(ctx context.Context, threadID, text stri
 		md.Set("botAuthor", ba)
 	}
 	if len(personalMeta) > 0 {
+		// A "kind" in personalMeta also lands at the metadata top level, so a
+		// client can read metadata.kind ("summary" for a 收口本轮 message)
+		// without digging into metadata.personal.
+		if k, ok := personalMeta["kind"].(string); ok && k != "" {
+			md.Set("kind", k)
+		}
 		if raw, err := json.Marshal(personalMeta); err == nil {
 			if v, err := jsonx.Parse(raw); err == nil {
 				md.Set("personal", v)
@@ -1477,6 +1483,22 @@ func (h *serverBotHost) SmallText(ctx context.Context, system, prompt, model str
 		return ""
 	}
 	return text
+}
+
+// SummarizeText is the room closing's one-shot generation. It uses genToolText
+// (not genSmallText) so the error survives: the owner needs to be told a
+// timeout or a failure instead of getting a silent empty summary.
+func (h *serverBotHost) SummarizeText(ctx context.Context, system, prompt, model string) (string, error) {
+	text, inGo, err := genToolText(ctx, h.gen, h.s.DB, system, prompt, model, 30*time.Second)
+	if err != nil {
+		return "", err
+	}
+	if !inGo {
+		// Go did not answer (no database or a model shape it can't build):
+		// that is a failure the owner should see, not a silent empty.
+		return "", fmt.Errorf("model call not available")
+	}
+	return text, nil
 }
 
 func (h *serverBotHost) CostOf(ctx context.Context, model string, usage map[string]any) float64 {

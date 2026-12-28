@@ -147,6 +147,10 @@ type RoomHost interface {
 	RepeatOf(ctx context.Context, threadID, messageID string) string
 	HideMessage(ctx context.Context, messageID, reason string)
 	SmallText(ctx context.Context, system, prompt, model string) string
+	// SummarizeText is a one-shot generation that keeps its error (unlike
+	// SmallText, which swallows it): a room closing needs to tell the owner
+	// a timeout or a failure instead of a silent empty message.
+	SummarizeText(ctx context.Context, system, prompt, model string) (string, error)
 	CostOf(ctx context.Context, model string, usage map[string]any) float64
 	Broadcast(ctx context.Context, typ string, data any)
 	DispatchTask(ctx context.Context, in DispatchGoalTaskInput) (*DispatchedRunInfo, error)
@@ -207,6 +211,9 @@ type Orchestrator struct {
 	bigSem     roomSem
 	triageSem  roomSem
 	pacer      *adaptivePacer
+
+	// summarizing guards "收口本轮": one close at a time per room.
+	summarizing map[string]bool
 }
 
 // NewOrchestrator constructs an Orchestrator with its own GoalBoard and TurnTokenStore.
@@ -216,6 +223,8 @@ func NewOrchestrator(reg *Registry) *Orchestrator {
 		Goals:    NewGoalBoard(reg),
 		Tokens:   NewTurnTokenStore(),
 		floors:   make(map[string]*floorState),
+
+		summarizing: make(map[string]bool),
 	}
 	o.laneInitLocked()
 	o.Goals.SetOnChange(func(roomThreadID string) {

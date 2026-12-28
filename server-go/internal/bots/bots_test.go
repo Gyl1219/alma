@@ -311,6 +311,10 @@ type fakeHost struct {
 	smallByModel map[string]string                 // replies when SmallText names a model
 	smallModels  []string                          // the model each SmallText call named
 	smallFn      func(prompt, model string) string // overrides both when set
+	// summarizeFn answers SummarizeText; nil means "use the small reply".
+	summarizeFn  func(system, prompt, model string) (string, error)
+	summarizeN   int
+	summarizeSys string
 	generating   bool
 	stops        int
 	hidden       map[string]string
@@ -395,6 +399,7 @@ type postedMsg struct {
 	botID    string
 	source   string
 	model    string // what the author says it was written with
+	meta     map[string]any
 }
 
 func (f *fakeHost) CreateRoomThread(ctx context.Context, title, _, _ string) (string, error) {
@@ -585,7 +590,7 @@ func (f *fakeHost) NotifyRoomReply(_ context.Context, _, messageID string) {
 	f.mu.Unlock()
 }
 
-func (f *fakeHost) PostRoomMessage(_ context.Context, threadID, text string, author *BotAuthorMeta, _ map[string]any, source string) string {
+func (f *fakeHost) PostRoomMessage(_ context.Context, threadID, text string, author *BotAuthorMeta, personalMeta map[string]any, source string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.msgSeq++
@@ -594,7 +599,7 @@ func (f *fakeHost) PostRoomMessage(_ context.Context, threadID, text string, aut
 		bid, ran = author.BotID, author.Model
 	}
 	id := "msg_" + strconv.Itoa(f.msgSeq)
-	f.posted = append(f.posted, postedMsg{threadID: threadID, text: text, botID: bid, source: source, model: ran})
+	f.posted = append(f.posted, postedMsg{threadID: threadID, text: text, botID: bid, source: source, model: ran, meta: personalMeta})
 	if f.msgTexts == nil {
 		f.msgTexts = map[string]string{}
 	}
@@ -659,6 +664,16 @@ func (f *fakeHost) SmallText(ctx context.Context, _, prompt, model string) strin
 }
 func (f *fakeHost) CostOf(_ context.Context, _ string, _ map[string]any) float64 {
 	return f.nextCost
+}
+func (f *fakeHost) SummarizeText(_ context.Context, system, prompt, model string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.summarizeN++
+	f.summarizeSys = system
+	if f.summarizeFn != nil {
+		return f.summarizeFn(system, prompt, model)
+	}
+	return f.smallReply, nil
 }
 func (f *fakeHost) Broadcast(_ context.Context, typ string, data any) {
 	f.evMu.Lock()

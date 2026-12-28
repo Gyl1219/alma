@@ -34,11 +34,20 @@ const DefaultBotID = "alma"
 type Error struct {
 	Status int
 	Msg    string
+	// Code, when set, is a machine-readable slug some routes put in the body
+	// alongside Msg ({"error": code, "message": msg}). Empty for the plain
+	// {"error": msg} responses.
+	Code string
 }
 
 func (e *Error) Error() string { return e.Msg }
 
 func berr(status int, msg string) error { return &Error{Status: status, Msg: msg} }
+
+// codeErr is berr with a body code: writeErr emits {"error": code, "message": msg}.
+func codeErr(status int, code, msg string) error {
+	return &Error{Status: status, Msg: msg, Code: code}
+}
 
 // BotAuthorMeta is stamped on assistant message metadata (`metadata.botAuthor`)
 // and on `thread_generating` events so every client renders the speaker's identity.
