@@ -152,7 +152,7 @@ func TestRoomSummaryRefusesABotFromAnotherRoom(t *testing.T) {
 			t.Fatalf("posted a summary anyway: %+v", p)
 		}
 	}
-	if enabledMember(g.room, outsider.ID) {
+	if roomHasMember(g.room, outsider.ID) {
 		t.Fatalf("fixture broken: %s counts as an enabled member", outsider.Name)
 	}
 }

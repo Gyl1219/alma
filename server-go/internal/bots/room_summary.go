@@ -108,7 +108,11 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 	}
 
 	system := summarySystemPrompt
-	prompt := "房间对话记录（从主人最后一句话开始）：\n\n" + transcript
+	header := "房间对话记录（从主人最后一句话开始）："
+	if roundFallback {
+		header = "房间对话记录（窗口里没有主人这一轮的开头，下面是最近的完整记录，可能含上一轮）："
+	}
+	prompt := header + "\n\n" + transcript
 	text, err := host.SmallTextErr(ctx, system, prompt, o.botTurnModel(ctx, host, bot, roomThreadID))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -142,10 +146,11 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 	}, nil
 }
 
-// summaryBot resolves who closes: the caller's bot when it exists and is
-// enabled, otherwise the first enabled member in joined order. An id that
-// names nothing usable falls back rather than failing — the room still has
-// members that can close it, and defaulted says the pick was not the caller's.
+// summaryBot resolves who closes. With no name, it defaults to the first
+// enabled member in joined order. A name is honoured only when it belongs to
+// an enabled member of this room; anything else is refused outright — a bot
+// from outside may not post here in this room's name, and a caller that named
+// someone is never quietly handed a different bot.
 func (o *Orchestrator) summaryBot(ctx context.Context, room *BotRoomSummary, want string) (*BotProfile, bool, error) {
 	if want != "" {
 		// Only this room's own enabled members may close it: an id from another
@@ -153,7 +158,7 @@ func (o *Orchestrator) summaryBot(ctx context.Context, room *BotRoomSummary, wan
 		// disabled one would slip past the rule the default pick honours. The
 		// ask is refused rather than quietly redirected — a caller that named
 		// someone must not get a different bot's message without being told.
-		if !enabledMember(room, want) {
+		if !roomHasMember(room, want) {
 			return nil, false, &SummaryError{
 				Code:    SummaryBotNotInRoom,
 				Message: "指定的 bot 不是这个房间启用的成员，换一个再收口。",
@@ -184,20 +189,6 @@ func (o *Orchestrator) summaryBot(ctx context.Context, room *BotRoomSummary, wan
 		}
 	}
 	return nil, true, &SummaryError{Code: SummaryNoEnabledMember, Message: "这个房间里没有启用的 bot，先启用一个再收口。"}
-}
-
-// enabledMember is the one predicate both picks use: the default pick skips
-// members that fail it, and an explicitly asked-for bot must pass it.
-func enabledMember(room *BotRoomSummary, botID string) bool {
-	if room == nil || botID == "" {
-		return false
-	}
-	for _, m := range room.Members {
-		if m.BotID == botID {
-			return m.Enabled
-		}
-	}
-	return false
 }
 
 // summarySystemPrompt is the one instruction the closing call gets.
