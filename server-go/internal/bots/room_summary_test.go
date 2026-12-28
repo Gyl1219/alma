@@ -1,10 +1,12 @@
 package bots
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A round is closed by one member reading what the others said and posting the
@@ -259,5 +261,97 @@ func TestRoomSummaryRouteShape(t *testing.T) {
 	}
 	if denied["error"] != SummaryBotNotInRoom {
 		t.Fatalf("refusal body = %s, want bot_not_in_room", foreign.Body.String())
+	}
+}
+
+// Closing a round spends real tokens: the room's spent_usd grows by what the
+// call cost, not by 0 (the "记 0" this replaces).
+func TestRoomSummaryBillsTheRoom(t *testing.T) {
+	g := newGroupFixture(t)
+	g.host.human("收口")
+	g.host.say("b1", g.des.ID, g.des.Slug, "甲")
+	g.host.say("b2", g.dev.ID, g.dev.Slug, "乙")
+	g.host.mu.Lock()
+	g.host.smallFn = func(_, _ string) string { return "本轮结论：定了" }
+	g.host.nextCost = 0.0123
+	g.host.mu.Unlock()
+
+	if _, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, ""); err != nil {
+		t.Fatalf("SummarizeRoom: %v", err)
+	}
+
+	var spent float64
+	if err := g.host.db.QueryRowContext(g.ctx, `SELECT spent_usd FROM bot_rooms WHERE thread_id = ?`, g.room.ThreadID).Scan(&spent); err != nil {
+		t.Fatalf("reading the room's spend: %v", err)
+	}
+	if spent <= 0 {
+		t.Fatalf("the room's spent_usd = %v, want it billed for the close (not 0)", spent)
+	}
+}
+
+// A close that runs out of time is a timeout a person can retry, never a bare
+// failure.
+func TestRoomSummaryTimesOut(t *testing.T) {
+	g := newGroupFixture(t)
+	g.host.human("收口")
+	g.host.say("b1", g.des.ID, g.des.Slug, "甲")
+	g.host.say("b2", g.dev.ID, g.dev.Slug, "乙")
+	g.host.mu.Lock()
+	g.host.smallErr = context.DeadlineExceeded
+	g.host.mu.Unlock()
+
+	_, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, "")
+	var se *SummaryError
+	if !errors.As(err, &se) || se.Code != SummaryTimeout {
+		t.Fatalf("err = %v, want summary_timeout", err)
+	}
+	if se.Message == "" {
+		t.Fatalf("message = %q, want one sentence a person can read", se.Message)
+	}
+}
+
+// A close already running is refused with summary_in_flight; the running one
+// is untouched and finishes cleanly.
+func TestRoomSummaryRefusesACloseInFlight(t *testing.T) {
+	g := newGroupFixture(t)
+	g.host.human("收口")
+	g.host.say("b1", g.des.ID, g.des.Slug, "甲")
+	g.host.say("b2", g.dev.ID, g.dev.Slug, "乙")
+
+	// Hold the first close inside its model call until we let it go.
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	g.host.mu.Lock()
+	g.host.smallFn = func(_, _ string) string {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return "结论"
+	}
+	g.host.mu.Unlock()
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, "")
+		firstErr <- err
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first close never reached its model call")
+	}
+
+	_, err := g.orch.SummarizeRoom(g.ctx, g.room.ThreadID, "")
+	var se *SummaryError
+	if !errors.As(err, &se) || se.Code != SummaryInFlight {
+		t.Fatalf("second close err = %v, want summary_in_flight", err)
+	}
+
+	close(release)
+	if err := <-firstErr; err != nil {
+		t.Fatalf("the in-flight close finished with %v, want nil", err)
 	}
 }

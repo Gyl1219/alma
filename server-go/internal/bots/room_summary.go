@@ -113,7 +113,7 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 		header = "房间对话记录（窗口里没有主人这一轮的开头，下面是最近的完整记录，可能含上一轮）："
 	}
 	prompt := header + "\n\n" + transcript
-	text, err := host.SmallTextErr(ctx, system, prompt, o.botTurnModel(ctx, host, bot, roomThreadID))
+	text, costUsd, err := host.SummarizeText(ctx, system, prompt, o.botTurnModel(ctx, host, bot, roomThreadID))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			return nil, &SummaryError{Code: SummaryTimeout, Message: "收口超时，可以重试。"}
@@ -134,6 +134,13 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 		return nil, summaryRetryable("结论没能写进房间")
 	}
 	o.emitRoomChanged(ctx, roomThreadID)
+	// Bill the room the real tokens this close spent. It happens after the
+	// message is in the room and its change is out, so a billing hiccup can
+	// never undo a summary a person already sees.
+	if costUsd > 0 {
+		o.Registry.RecordSpend(bot.ID, costUsd)
+		o.recordRoomSpend(context.WithoutCancel(ctx), roomThreadID, costUsd)
+	}
 	return &SummarizeResult{
 		BotID:                 bot.ID,
 		BotName:               bot.Name,
