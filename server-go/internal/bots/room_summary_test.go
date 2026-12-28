@@ -48,6 +48,11 @@ func TestRoomSummaryClosesTheRound(t *testing.T) {
 	if posted.text != res.Text || posted.botID != res.BotID {
 		t.Fatalf("posted = %+v, want the result's text and bot", posted)
 	}
+	// The desktop reads metadata.kind at the top level to know a message is
+	// the close of a round (PR2), so it has to be handed over as kind.
+	if posted.meta["kind"] != SummaryKind {
+		t.Fatalf("meta = %+v, want kind=%s", posted.meta, SummaryKind)
+	}
 }
 
 // A named bot closes when it exists and is enabled.

@@ -31,6 +31,10 @@ const (
 	SummaryTimeout = "summary_timeout"
 )
 
+// SummaryKind marks the message that closes a round. The desktop reads it at
+// the top level (metadata.kind), not inside metadata.personal.
+const SummaryKind = "summary"
+
 // SummaryError is a refusal a person can read: Code is for the client, Message
 // is the one sentence shown as-is.
 type SummaryError struct {
@@ -113,7 +117,7 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 
 	author := o.Registry.AuthorOf(bot)
 	msgID := host.PostRoomMessage(ctx, roomThreadID, text, &author, map[string]any{
-		"kind":         "summary",
+		"kind":         SummaryKind,
 		"summarizedBy": bot.ID,
 	}, "room-summary")
 	if msgID == "" {
@@ -126,7 +130,7 @@ func (o *Orchestrator) SummarizeRoom(ctx context.Context, roomThreadID, botID st
 		MessageID:             msgID,
 		EffectiveSummarizerID: bot.ID,
 		Defaulted:             defaulted,
-		Kind:                  "summary",
+		Kind:                  SummaryKind,
 		Text:                  text,
 	}, nil
 }

@@ -1113,6 +1113,11 @@ func (h *serverBotHost) PostRoomMessage(ctx context.Context, threadID, text stri
 		stampBotRan(ctx, db, ba, botAuthor.Model)
 		md.Set("botAuthor", ba)
 	}
+	// A summary is marked at the top level as well, not only inside personal:
+	// the desktop decides "is this the close of this round" from metadata.kind.
+	if kind, ok := personalMeta["kind"].(string); ok && kind != "" {
+		md.Set("kind", kind)
+	}
 	if len(personalMeta) > 0 {
 		if raw, err := json.Marshal(personalMeta); err == nil {
 			if v, err := jsonx.Parse(raw); err == nil {
