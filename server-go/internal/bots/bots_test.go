@@ -311,6 +311,7 @@ type fakeHost struct {
 	smallByModel map[string]string                 // replies when SmallText names a model
 	smallModels  []string                          // the model each SmallText call named
 	smallFn      func(prompt, model string) string // overrides both when set
+	smallErr     error                             // what SmallTextErr fails with
 	generating   bool
 	stops        int
 	hidden       map[string]string
@@ -657,6 +658,16 @@ func (f *fakeHost) SmallText(ctx context.Context, _, prompt, model string) strin
 	}
 	return f.smallReply
 }
+func (f *fakeHost) SmallTextErr(ctx context.Context, system, prompt, model string) (string, error) {
+	f.mu.Lock()
+	err := f.smallErr
+	f.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return f.SmallText(ctx, system, prompt, model), nil
+}
+
 func (f *fakeHost) CostOf(_ context.Context, _ string, _ map[string]any) float64 {
 	return f.nextCost
 }

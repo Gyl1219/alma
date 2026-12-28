@@ -1468,6 +1468,19 @@ func (h *serverBotHost) SmallText(ctx context.Context, system, prompt, model str
 	return text
 }
 
+// SmallTextErr is SmallText with the failure kept: genSmallText folds the
+// error into ok=false, and closing a room has to tell "ran out of time" from
+// "the call failed" to answer summary_timeout or summary_failed. A whole
+// room's transcript is read in one call, so the fallback is longer than the
+// 30s a triage prompt gets; a person's own tool-model limit still wins.
+func (h *serverBotHost) SmallTextErr(ctx context.Context, system, prompt, model string) (string, error) {
+	text, _, err := genToolText(ctx, h.gen, h.s.DB, system, prompt, model, 90*time.Second)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(text), nil
+}
+
 func (h *serverBotHost) CostOf(ctx context.Context, model string, usage map[string]any) float64 {
 	if len(usage) == 0 || model == "" {
 		return 0

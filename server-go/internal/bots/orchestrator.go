@@ -147,6 +147,10 @@ type RoomHost interface {
 	RepeatOf(ctx context.Context, threadID, messageID string) string
 	HideMessage(ctx context.Context, messageID, reason string)
 	SmallText(ctx context.Context, system, prompt, model string) string
+	// SmallTextErr is SmallText that also says why it produced nothing, so a
+	// caller (SummarizeRoom) can tell a timeout from a real failure. "" with
+	// a nil error means the model had nothing to say.
+	SmallTextErr(ctx context.Context, system, prompt, model string) (string, error)
 	CostOf(ctx context.Context, model string, usage map[string]any) float64
 	Broadcast(ctx context.Context, typ string, data any)
 	DispatchTask(ctx context.Context, in DispatchGoalTaskInput) (*DispatchedRunInfo, error)
